@@ -71,50 +71,55 @@ async function resolveAccountDisplayNames(
 
   let activeToken = accessToken
   const chunkSize = 100
-
+  const chunks: string[][] = []
   for (let i = 0; i < uncachedIds.length; i += chunkSize) {
-    const chunk = uncachedIds.slice(i, i + chunkSize)
-    const query = chunk.map((id) => `accountId=${encodeURIComponent(id)}`).join('&')
-    const url = `https://account-public-service-prod.ol.epicgames.com/account/api/public/account?${query}`
-
-    const doLookup = (token: string) =>
-      fetchWithRetry(
-        url,
-        {
-          headers: {
-            Authorization: `bearer ${token}`,
-            'User-Agent': EPIC_UA
-          }
-        },
-        { timeoutMs: 8000, retryTimeoutMs: 10000, retries: 1 }
-      )
-
-    try {
-      let res = await doLookup(activeToken)
-      if ((res.status === 401 || res.status === 403) && ownerAccountId) {
-        const refreshed = await forceRefreshAccountToken(ownerAccountId)
-        if (refreshed?.accessToken) {
-          activeToken = refreshed.accessToken
-          res = await doLookup(activeToken)
-        }
-      }
-
-      if (!res.ok) continue
-
-      const users = await readJsonWithTimeout(res, 12000)
-      if (Array.isArray(users)) {
-        for (const user of users) {
-          const resolved = extractEpicDisplayName(user)
-          if (user?.id && resolved) {
-            displayNameCache.set(user.id, resolved)
-            namesMap.set(user.id, resolved)
-          }
-        }
-      }
-    } catch (err) {
-      console.warn('Error resolving batch Epic display names', err)
-    }
+    chunks.push(uncachedIds.slice(i, i + chunkSize))
   }
+
+  await Promise.all(
+    chunks.map(async (chunk) => {
+      const query = chunk.map((id) => `accountId=${encodeURIComponent(id)}`).join('&')
+      const url = `https://account-public-service-prod.ol.epicgames.com/account/api/public/account?${query}`
+
+      const doLookup = (token: string) =>
+        fetchWithRetry(
+          url,
+          {
+            headers: {
+              Authorization: `bearer ${token}`,
+              'User-Agent': EPIC_UA
+            }
+          },
+          { timeoutMs: 7000, retryTimeoutMs: 8000, retries: 1, staggerMs: 2500 }
+        )
+
+      try {
+        let res = await doLookup(activeToken)
+        if ((res.status === 401 || res.status === 403) && ownerAccountId) {
+          const refreshed = await forceRefreshAccountToken(ownerAccountId)
+          if (refreshed?.accessToken) {
+            activeToken = refreshed.accessToken
+            res = await doLookup(activeToken)
+          }
+        }
+
+        if (!res.ok) return
+
+        const users = await readJsonWithTimeout(res, 10000)
+        if (Array.isArray(users)) {
+          for (const user of users) {
+            const resolved = extractEpicDisplayName(user)
+            if (user?.id && resolved) {
+              displayNameCache.set(user.id, resolved)
+              namesMap.set(user.id, resolved)
+            }
+          }
+        }
+      } catch (err) {
+        console.warn('Error resolving batch Epic display names', err)
+      }
+    })
+  )
 
   return namesMap
 }

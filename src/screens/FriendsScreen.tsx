@@ -52,6 +52,7 @@ export const FriendsScreen: React.FC<FriendsScreenProps> = ({
   const [loading, setLoading] = useState<boolean>(true)
   const [refreshing, setRefreshing] = useState<boolean>(false)
   const reqIdRef = useRef(0)
+  const lastRefreshedTokenRef = useRef<string | null>(null)
 
   // Accounts state for bulk operations
   const [localAccounts, setLocalAccounts] = useState<SavedAccount[]>(accounts || [])
@@ -77,6 +78,7 @@ export const FriendsScreen: React.FC<FriendsScreenProps> = ({
       const res = await fetchFriendsSummary(session?.accessToken, session?.accountId)
       if (reqId !== reqIdRef.current) return
       if (res.refreshedAccessToken && session?.accountId && onSessionTokenRefreshed) {
+        lastRefreshedTokenRef.current = res.refreshedAccessToken
         onSessionTokenRefreshed(session.accountId, res.refreshedAccessToken)
       }
       setFriends(res.friends)
@@ -92,6 +94,9 @@ export const FriendsScreen: React.FC<FriendsScreenProps> = ({
 
   useEffect(() => {
     if (!sessionReady) return
+    if (session?.accessToken && session.accessToken === lastRefreshedTokenRef.current) {
+      return
+    }
     setLoading(true)
     loadData()
   }, [sessionReady, session?.accountId, session?.accessToken])

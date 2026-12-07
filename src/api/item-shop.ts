@@ -179,9 +179,10 @@ export async function fetchItemShop(options?: {
         'https://fortnite-api.com/v2/shop',
         { headers: SHOP_API_HEADERS },
         {
-          timeoutMs: 8000,
-          retryTimeoutMs: 9000,
-          retries: options?.accessToken ? 0 : 1
+          timeoutMs: options?.accessToken ? 5500 : 8000,
+          retryTimeoutMs: 8000,
+          retries: 1,
+          staggerMs: 2500
         }
       )
       if (!res.ok) {

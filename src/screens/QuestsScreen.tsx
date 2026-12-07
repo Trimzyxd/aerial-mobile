@@ -61,6 +61,7 @@ export const QuestsScreen: React.FC<QuestsScreenProps> = ({
   const [isAutoRerolling, setIsAutoRerolling] = useState<boolean>(false)
   const [rerollingQuestKey, setRerollingQuestKey] = useState<string | null>(null)
   const reqIdRef = useRef(0)
+  const lastRefreshedTokenRef = useRef<string | null>(null)
 
   const accountOrderKey = accounts.map((a) => a.accountId).join(',')
 
@@ -81,6 +82,9 @@ export const QuestsScreen: React.FC<QuestsScreenProps> = ({
         if (reqId !== reqIdRef.current) return
         setAllAccountGroups(groups)
         for (const [accId, token] of Object.entries(refreshedTokens)) {
+          if (accId === session?.accountId) {
+            lastRefreshedTokenRef.current = token
+          }
           if (onSessionTokenRefreshed) {
             onSessionTokenRefreshed(accId, token)
           }
@@ -92,6 +96,7 @@ export const QuestsScreen: React.FC<QuestsScreenProps> = ({
         setRerollsRemaining(res.rerollsRemaining)
         setFetchError(res.error || null)
         if (res.refreshedAccessToken && session?.accountId && onSessionTokenRefreshed) {
+          lastRefreshedTokenRef.current = res.refreshedAccessToken
           onSessionTokenRefreshed(session.accountId, res.refreshedAccessToken)
         }
       }
@@ -105,6 +110,9 @@ export const QuestsScreen: React.FC<QuestsScreenProps> = ({
 
   useEffect(() => {
     if (!sessionReady) return
+    if (session?.accessToken && session.accessToken === lastRefreshedTokenRef.current) {
+      return
+    }
     setLoading(true)
     loadQuests()
   }, [sessionReady, session?.accountId, session?.accessToken, viewMode, accountOrderKey])

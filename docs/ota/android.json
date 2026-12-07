@@ -1,13 +1,13 @@
 {
-  "id": "196be6fb-41ff-482f-9513-1b2ac35394c4",
-  "createdAt": "2026-12-07T01:07:18.230Z",
+  "id": "6e636b3e-c54d-4ae9-8de0-c1afaa9aafb5",
+  "createdAt": "2026-12-07T05:22:36.480Z",
   "runtimeVersion": "1.0.2",
   "launchAsset": {
-    "hash": "y7NRdNK7tzvnX3FiWwxKh_deReceoen4NEBzN4ho2LY",
-    "key": "index-f4bab02036eac538b0a7dd8513b8d6b3",
+    "hash": "auHZ45RLaDzStrqvpAA3QdkBIVX8DFuo9gc-OTaSz-8",
+    "key": "index-11431cae480f142d9c753e51d0060a88",
     "contentType": "application/javascript",
     "fileExtension": ".hbc",
-    "url": "_expo/static/js/android/index-f4bab02036eac538b0a7dd8513b8d6b3.hbc"
+    "url": "_expo/static/js/android/index-11431cae480f142d9c753e51d0060a88.hbc"
   },
   "assets": [
     {
@@ -269,7 +269,7 @@
     "expoClient": {
       "name": "Aerial Mobile",
       "slug": "aerial-mobile",
-      "version": "1.0.7",
+      "version": "1.0.8",
       "runtimeVersion": "1.0.2",
       "orientation": "portrait",
       "userInterfaceStyle": "dark"

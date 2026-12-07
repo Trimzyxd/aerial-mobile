@@ -85,7 +85,15 @@ export async function getSecureItem(key: string): Promise<string | null> {
     return memoryStore[key] || null
   }
 
+  // Fast path: serve from in-memory cache (avoids repeated Android KeyStore AES decrypts)
+  if (Object.prototype.hasOwnProperty.call(memoryStore, key)) {
+    return memoryStore[key]
+  }
+
   return enqueueStorage(async () => {
+    if (Object.prototype.hasOwnProperty.call(memoryStore, key)) {
+      return memoryStore[key]
+    }
     try {
       const raw = await readKeyWithRetry(key)
       if (!raw) {
