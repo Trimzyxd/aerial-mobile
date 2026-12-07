@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useMemo } from 'react'
+import React, { useEffect, useState, useMemo, useRef } from 'react'
 import { View, Text, StyleSheet, FlatList, TouchableOpacity, RefreshControl, ActivityIndicator, ScrollView } from 'react-native'
 import { Ionicons } from '@expo/vector-icons'
 import { Header } from '../components/Header'
@@ -8,16 +8,20 @@ import { MissionAlert, EpicAccountSession, SavedAccount } from '../types'
 
 interface AlertsScreenProps {
   session: EpicAccountSession | null
+  sessionReady?: boolean
   accounts?: SavedAccount[]
   showGrandTotal?: boolean
   onOpenVault?: () => void
+  onSessionTokenRefreshed?: (accountId: string, accessToken: string) => void
 }
 
 export const AlertsScreen: React.FC<AlertsScreenProps> = ({
   session,
+  sessionReady = true,
   accounts,
   showGrandTotal,
-  onOpenVault
+  onOpenVault,
+  onSessionTokenRefreshed
 }) => {
   const [alerts, setAlerts] = useState<MissionAlert[]>([])
   const [loading, setLoading] = useState<boolean>(true)
@@ -25,6 +29,7 @@ export const AlertsScreen: React.FC<AlertsScreenProps> = ({
   const [alertsError, setAlertsError] = useState<string | null>(null)
   const [selectedFilter, setSelectedFilter] = useState<'ALL' | 'VBUCKS' | 'TWINE' | 'CANNY' | 'PLANK' | 'STONE'>('VBUCKS')
   const [resetCountdown, setResetCountdown] = useState<string>('')
+  const reqIdRef = useRef(0)
 
   const formatDailyReset = () => {
     const now = new Date()
@@ -42,9 +47,14 @@ export const AlertsScreen: React.FC<AlertsScreenProps> = ({
   }, [])
 
   const loadAlerts = async (showSpinner = false) => {
+    const reqId = ++reqIdRef.current
     if (showSpinner) setLoading(true)
     try {
       const result = await fetchMissionAlerts(session?.accessToken, session?.accountId)
+      if (reqId !== reqIdRef.current) return
+      if (result.refreshedAccessToken && session?.accountId && onSessionTokenRefreshed) {
+        onSessionTokenRefreshed(session.accountId, result.refreshedAccessToken)
+      }
       if (result.alerts.length > 0) {
         setAlerts(result.alerts)
         setAlertsError(null)
@@ -52,20 +62,19 @@ export const AlertsScreen: React.FC<AlertsScreenProps> = ({
         setAlertsError(result.error || null)
       }
     } finally {
-      setLoading(false)
-      setRefreshing(false)
+      if (reqId === reqIdRef.current) {
+        setLoading(false)
+        setRefreshing(false)
+      }
     }
   }
 
   useEffect(() => {
-    loadAlerts()
-  }, [])
-
-  useEffect(() => {
-    if (session?.accessToken && alerts.length === 0 && !loading) {
+    if (!sessionReady) return
+    if (alerts.length === 0) {
       loadAlerts(true)
     }
-  }, [session?.accountId, session?.accessToken])
+  }, [sessionReady, session?.accountId, session?.accessToken])
 
   const filteredAlerts = useMemo(() => {
     return alerts
@@ -195,7 +204,7 @@ export const AlertsScreen: React.FC<AlertsScreenProps> = ({
       {loading ? (
         <View style={styles.centerContainer}>
           <ActivityIndicator size="large" color="#38bdf8" />
-          <Text style={styles.loadingText}>Fetching missions from stw.news...</Text>
+          <Text style={styles.loadingText}>Fetching STW mission alerts...</Text>
         </View>
       ) : (
         <FlatList

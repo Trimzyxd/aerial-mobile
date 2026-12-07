@@ -1,6 +1,6 @@
 import { Friend, FriendRequest, SavedAccount } from '../types'
 import { forceRefreshAccountToken } from './epic-auth'
-import { FORTNITE_USER_AGENT, fetchWithTimeout } from './epic-config'
+import { FORTNITE_USER_AGENT, fetchWithRetry, readJsonWithTimeout } from './epic-config'
 
 export interface BulkFriendAddResult {
   targetDisplayName: string
@@ -78,12 +78,16 @@ async function resolveAccountDisplayNames(
     const url = `https://account-public-service-prod.ol.epicgames.com/account/api/public/account?${query}`
 
     const doLookup = (token: string) =>
-      fetchWithTimeout(url, {
-        headers: {
-          Authorization: `bearer ${token}`,
-          'User-Agent': EPIC_UA
-        }
-      })
+      fetchWithRetry(
+        url,
+        {
+          headers: {
+            Authorization: `bearer ${token}`,
+            'User-Agent': EPIC_UA
+          }
+        },
+        { timeoutMs: 8000, retryTimeoutMs: 10000, retries: 1 }
+      )
 
     try {
       let res = await doLookup(activeToken)
@@ -97,7 +101,7 @@ async function resolveAccountDisplayNames(
 
       if (!res.ok) continue
 
-      const users = await res.json()
+      const users = await readJsonWithTimeout(res, 12000)
       if (Array.isArray(users)) {
         for (const user of users) {
           const resolved = extractEpicDisplayName(user)
@@ -115,7 +119,15 @@ async function resolveAccountDisplayNames(
   return namesMap
 }
 
-export async function fetchFriendsSummary(accessToken?: string, accountId?: string): Promise<{ friends: Friend[]; requests: FriendRequest[] }> {
+export async function fetchFriendsSummary(
+  accessToken?: string,
+  accountId?: string
+): Promise<{
+  friends: Friend[]
+  requests: FriendRequest[]
+  error?: string
+  refreshedAccessToken?: string
+}> {
   if (!accessToken || !accountId) {
     return { friends: [], requests: [] }
   }
@@ -123,28 +135,41 @@ export async function fetchFriendsSummary(accessToken?: string, accountId?: stri
   try {
     const url = `https://friends-public-service-prod.ol.epicgames.com/friends/api/v1/${accountId}/summary`
     const doFetch = (token: string) =>
-      fetchWithTimeout(url, {
-        headers: {
-          'Authorization': `bearer ${token}`,
-          'User-Agent': EPIC_UA
-        }
-      })
+      fetchWithRetry(
+        url,
+        {
+          headers: {
+            'Authorization': `bearer ${token}`,
+            'User-Agent': EPIC_UA
+          }
+        },
+        { timeoutMs: 8000, retryTimeoutMs: 10000, retries: 1 }
+      )
 
     let activeToken = accessToken
+    let refreshedAccessToken: string | undefined
     let res = await doFetch(activeToken)
     if (res.status === 401 || res.status === 403) {
       const refreshed = await forceRefreshAccountToken(accountId)
       if (refreshed?.accessToken) {
         activeToken = refreshed.accessToken
+        refreshedAccessToken = refreshed.accessToken
         res = await doFetch(activeToken)
       }
     }
 
     if (!res.ok) {
-      return { friends: [], requests: [] }
+      const errBody = await readJsonWithTimeout(res, 5000).catch(() => ({}))
+      const errMsg =
+        errBody?.errorMessage ||
+        errBody?.errorCode ||
+        (res.status === 401 || res.status === 403
+          ? 'Session expired. Re-connect this account in the Account tab.'
+          : `Epic Friends API returned HTTP ${res.status}`)
+      return { friends: [], requests: [], error: errMsg, refreshedAccessToken }
     }
 
-    const data = await res.json()
+    const data = await readJsonWithTimeout(res, 12000)
     const rawFriends = Array.isArray(data.friends) ? data.friends : []
     const rawIncoming = Array.isArray(data.incoming) ? data.incoming : []
     const rawOutgoing = Array.isArray(data.outgoing) ? data.outgoing : []
@@ -196,10 +221,14 @@ export async function fetchFriendsSummary(accessToken?: string, accountId?: stri
       }))
     ]
 
-    return { friends, requests }
-  } catch (err) {
+    return { friends, requests, refreshedAccessToken }
+  } catch (err: any) {
     console.warn('Error fetching friends summary', err)
-    return { friends: [], requests: [] }
+    const msg =
+      err?.name === 'AbortError'
+        ? 'Friends request timed out. Tap Retry.'
+        : err?.message || 'Network error loading friends.'
+    return { friends: [], requests: [], error: msg }
   }
 }
 
@@ -213,12 +242,16 @@ export async function lookupUser(
 
   const authedGet = async (url: string, token: string): Promise<Response> => {
     const doGet = (t: string) =>
-      fetchWithTimeout(url, {
-        headers: {
-          Authorization: `bearer ${t}`,
-          'User-Agent': EPIC_UA
-        }
-      })
+      fetchWithRetry(
+        url,
+        {
+          headers: {
+            Authorization: `bearer ${t}`,
+            'User-Agent': EPIC_UA
+          }
+        },
+        { timeoutMs: 8000, retryTimeoutMs: 10000, retries: 1 }
+      )
     let res = await doGet(token)
     if ((res.status === 401 || res.status === 403) && ownerAccountId) {
       const refreshed = await forceRefreshAccountToken(ownerAccountId)
@@ -282,14 +315,18 @@ export async function sendFriendRequest(
   }
 
   const doPost = (token: string) =>
-    fetchWithTimeout(`https://friends-public-service-prod.ol.epicgames.com/friends/api/v1/${accountId}/friends/${targetId}`, {
-      method: 'POST',
-      headers: {
-        Authorization: `bearer ${token}`,
-        'Content-Type': 'application/json',
-        'User-Agent': EPIC_UA
-      }
-    })
+    fetchWithRetry(
+      `https://friends-public-service-prod.ol.epicgames.com/friends/api/v1/${accountId}/friends/${targetId}`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `bearer ${token}`,
+          'Content-Type': 'application/json',
+          'User-Agent': EPIC_UA
+        }
+      },
+      { timeoutMs: 8000, retryTimeoutMs: 10000, retries: 1 }
+    )
 
   try {
     let res = await doPost(accessToken)
@@ -314,13 +351,17 @@ export async function sendFriendRequest(
 export async function acceptFriendRequest(targetId: string, accessToken?: string, accountId?: string): Promise<boolean> {
   if (!accessToken || !accountId) return false
   const doPost = (token: string) =>
-    fetchWithTimeout(`https://friends-public-service-prod.ol.epicgames.com/friends/api/v1/${accountId}/incoming/${targetId}`, {
-      method: 'POST',
-      headers: {
-        Authorization: `bearer ${token}`,
-        'User-Agent': EPIC_UA
-      }
-    })
+    fetchWithRetry(
+      `https://friends-public-service-prod.ol.epicgames.com/friends/api/v1/${accountId}/incoming/${targetId}`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `bearer ${token}`,
+          'User-Agent': EPIC_UA
+        }
+      },
+      { timeoutMs: 8000, retryTimeoutMs: 10000, retries: 1 }
+    )
 
   try {
     let res = await doPost(accessToken)
@@ -339,13 +380,17 @@ export async function acceptFriendRequest(targetId: string, accessToken?: string
 export async function rejectFriendRequest(targetId: string, accessToken?: string, accountId?: string): Promise<boolean> {
   if (!accessToken || !accountId) return false
   const doDel = (token: string) =>
-    fetchWithTimeout(`https://friends-public-service-prod.ol.epicgames.com/friends/api/v1/${accountId}/incoming/${targetId}`, {
-      method: 'DELETE',
-      headers: {
-        Authorization: `bearer ${token}`,
-        'User-Agent': EPIC_UA
-      }
-    })
+    fetchWithRetry(
+      `https://friends-public-service-prod.ol.epicgames.com/friends/api/v1/${accountId}/incoming/${targetId}`,
+      {
+        method: 'DELETE',
+        headers: {
+          Authorization: `bearer ${token}`,
+          'User-Agent': EPIC_UA
+        }
+      },
+      { timeoutMs: 8000, retryTimeoutMs: 10000, retries: 1 }
+    )
 
   try {
     let res = await doDel(accessToken)
@@ -364,13 +409,17 @@ export async function rejectFriendRequest(targetId: string, accessToken?: string
 export async function removeFriend(targetId: string, accessToken?: string, accountId?: string): Promise<boolean> {
   if (!accessToken || !accountId) return false
   const doDel = (token: string) =>
-    fetchWithTimeout(`https://friends-public-service-prod.ol.epicgames.com/friends/api/v1/${accountId}/friends/${targetId}`, {
-      method: 'DELETE',
-      headers: {
-        Authorization: `bearer ${token}`,
-        'User-Agent': EPIC_UA
-      }
-    })
+    fetchWithRetry(
+      `https://friends-public-service-prod.ol.epicgames.com/friends/api/v1/${accountId}/friends/${targetId}`,
+      {
+        method: 'DELETE',
+        headers: {
+          Authorization: `bearer ${token}`,
+          'User-Agent': EPIC_UA
+        }
+      },
+      { timeoutMs: 8000, retryTimeoutMs: 10000, retries: 1 }
+    )
 
   try {
     let res = await doDel(accessToken)

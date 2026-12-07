@@ -30,18 +30,23 @@ const HEADER_TOTAL_PREF_KEY = 'aerial_show_grand_total_header'
 
 export default function App() {
   const [session, setSession] = useState<EpicAccountSession | null>(null)
+  const [sessionReady, setSessionReady] = useState<boolean>(false)
   const [accounts, setAccounts] = useState<SavedAccount[]>([])
   const [showGrandTotal, setShowGrandTotal] = useState<boolean>(false)
   const [vaultModalVisible, setVaultModalVisible] = useState<boolean>(false)
   const [refreshingAllBalances, setRefreshingAllBalances] = useState<boolean>(false)
 
   const refreshData = async () => {
-    const s = await loadSavedSession()
-    setSession(s)
-    const accs = await loadAllAccounts()
-    setAccounts(accs)
-    const pref = await getSecureItem(HEADER_TOTAL_PREF_KEY)
-    setShowGrandTotal(pref === 'true')
+    try {
+      const s = await loadSavedSession()
+      setSession(s)
+      const accs = await loadAllAccounts()
+      setAccounts(accs)
+      const pref = await getSecureItem(HEADER_TOTAL_PREF_KEY)
+      setShowGrandTotal(pref === 'true')
+    } finally {
+      setSessionReady(true)
+    }
   }
 
   useEffect(() => {
@@ -208,9 +213,11 @@ export default function App() {
               {() => (
                 <AlertsScreen
                   session={session}
+                  sessionReady={sessionReady}
                   accounts={accounts}
                   showGrandTotal={showGrandTotal}
                   onOpenVault={() => setVaultModalVisible(true)}
+                  onSessionTokenRefreshed={handleSessionTokenRefreshed}
                 />
               )}
             </Tab.Screen>
@@ -218,6 +225,7 @@ export default function App() {
               {() => (
                 <QuestsScreen
                   session={session}
+                  sessionReady={sessionReady}
                   accounts={accounts}
                   showGrandTotal={showGrandTotal}
                   onOpenVault={() => setVaultModalVisible(true)}
@@ -229,9 +237,11 @@ export default function App() {
               {() => (
                 <FriendsScreen
                   session={session}
+                  sessionReady={sessionReady}
                   accounts={accounts}
                   showGrandTotal={showGrandTotal}
                   onOpenVault={() => setVaultModalVisible(true)}
+                  onSessionTokenRefreshed={handleSessionTokenRefreshed}
                 />
               )}
             </Tab.Screen>
@@ -239,10 +249,12 @@ export default function App() {
               {() => (
                 <ShopScreen
                   session={session}
+                  sessionReady={sessionReady}
                   accounts={accounts}
                   showGrandTotal={showGrandTotal}
                   onOpenVault={() => setVaultModalVisible(true)}
                   onBalanceChanged={handleRefreshActiveBalance}
+                  onSessionTokenRefreshed={handleSessionTokenRefreshed}
                 />
               )}
             </Tab.Screen>

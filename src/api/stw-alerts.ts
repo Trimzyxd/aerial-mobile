@@ -1,10 +1,17 @@
 import { MissionAlert, MissionReward } from '../types'
 import { forceRefreshAccountToken } from './epic-auth'
-import { FORTNITE_USER_AGENT, fetchFortniteMcp, fetchWithTimeout } from './epic-config'
+import {
+  FORTNITE_USER_AGENT,
+  fetchFortniteMcp,
+  fetchWithRetry,
+  readJsonWithTimeout,
+  readTextWithTimeout
+} from './epic-config'
 
 export interface FetchAlertsResult {
   alerts: MissionAlert[]
   error?: string
+  refreshedAccessToken?: string
 }
 
 const WORLD_POWER_LEVELS: Record<string, Record<string, number>> = {
@@ -200,23 +207,23 @@ function parseWorldInfoData(data: any): MissionAlert[] {
  */
 async function fetchFromStwNews(): Promise<{ alerts: MissionAlert[]; error?: string }> {
   try {
-    const res = await fetchWithTimeout(
+    const res = await fetchWithRetry(
       'https://stw.news',
       {
         headers: {
           'User-Agent':
-            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
           Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8'
         }
       },
-      25000
+      { timeoutMs: 10000, retryTimeoutMs: 12000, retries: 1 }
     )
 
     if (!res.ok) {
       return { alerts: [], error: `stw.news returned HTTP ${res.status}` }
     }
 
-    const html = await res.text()
+    const html = await readTextWithTimeout(res, 15000)
 
     // Next.js streams RSC chunks inside `self.__next_f.push([1,"..."])`
     const pattern = /self\.__next_f\.push\(\[\d+,\s*"([\s\S]*?)"\]\)/g
@@ -274,7 +281,7 @@ async function fetchFromStwNews(): Promise<{ alerts: MissionAlert[]; error?: str
 async function fetchFromEpicGames(
   accessToken: string,
   accountId?: string
-): Promise<{ alerts: MissionAlert[]; error?: string }> {
+): Promise<{ alerts: MissionAlert[]; error?: string; refreshedAccessToken?: string }> {
   const doGet = (token: string) =>
     fetchFortniteMcp(
       '/fortnite/api/game/v2/world/info',
@@ -285,28 +292,30 @@ async function fetchFromEpicGames(
           Accept: 'application/json'
         }
       },
-      20000
+      8000
     )
 
   try {
+    let refreshedAccessToken: string | undefined
     let res = await doGet(accessToken)
     if ((res.status === 401 || res.status === 403) && accountId) {
       const refreshed = await forceRefreshAccountToken(accountId)
       if (refreshed?.accessToken) {
+        refreshedAccessToken = refreshed.accessToken
         res = await doGet(refreshed.accessToken)
       }
     }
 
     if (!res.ok) {
-      return { alerts: [], error: `Epic world/info HTTP ${res.status}` }
+      return { alerts: [], error: `Epic world/info HTTP ${res.status}`, refreshedAccessToken }
     }
 
-    const data = await res.json()
+    const data = await readJsonWithTimeout(res, 12000)
     const alertsList = parseWorldInfoData(data)
     if (alertsList.length === 0) {
-      return { alerts: [], error: 'Epic world/info returned 0 mission alerts' }
+      return { alerts: [], error: 'Epic world/info returned 0 mission alerts', refreshedAccessToken }
     }
-    return { alerts: alertsList }
+    return { alerts: alertsList, refreshedAccessToken }
   } catch (err: any) {
     const msg =
       err?.name === 'AbortError'
@@ -322,12 +331,14 @@ export async function fetchMissionAlerts(
   accountId?: string
 ): Promise<FetchAlertsResult> {
   const errors: string[] = []
+  let refreshedAccessToken: string | undefined
 
   // 1. Primary when signed in: direct Epic Games world/info JSON (~300 KB vs 2.3 MB HTML)
   if (accessToken) {
     const epicRes = await fetchFromEpicGames(accessToken, accountId)
+    refreshedAccessToken = epicRes.refreshedAccessToken
     if (epicRes.alerts.length > 0) {
-      return { alerts: epicRes.alerts }
+      return { alerts: epicRes.alerts, refreshedAccessToken }
     }
     if (epicRes.error) errors.push(epicRes.error)
   }
@@ -335,12 +346,13 @@ export async function fetchMissionAlerts(
   // 2. Public / fallback source: stw.news
   const stwNewsRes = await fetchFromStwNews()
   if (stwNewsRes.alerts.length > 0) {
-    return { alerts: stwNewsRes.alerts }
+    return { alerts: stwNewsRes.alerts, refreshedAccessToken }
   }
   if (stwNewsRes.error) errors.push(stwNewsRes.error)
 
   return {
     alerts: [],
+    refreshedAccessToken,
     error: errors.join(' · ') || 'Could not load STW mission alerts.'
   }
 }

@@ -1,6 +1,11 @@
 import { EpicAccountSession, SavedAccount, VBucksDetail } from '../types'
 import { saveSecureItem, getSecureItem, deleteSecureItem } from '../utils/storage'
-import { FORTNITE_USER_AGENT, fetchFortniteMcp, fetchWithTimeout } from './epic-config'
+import {
+  FORTNITE_USER_AGENT,
+  fetchFortniteMcp,
+  fetchWithRetry,
+  readJsonWithTimeout
+} from './epic-config'
 
 // Verified Active Epic Games OAuth Client Credentials (checked Dec 2026)
 // Fortnite Android Game Client — supports authorization_code, exchange_code, AND device_auth
@@ -97,7 +102,7 @@ export async function fetchAccountVbucksStatus(
         },
         body: JSON.stringify({})
       },
-      15000
+      8000
     )
 
     if (!res.ok) {
@@ -105,7 +110,7 @@ export async function fetchAccountVbucksStatus(
       return { ok: false, vbucks: emptyVbucks }
     }
 
-    const data = await res.json()
+    const data = await readJsonWithTimeout(res)
     const items =
       data?.profileChanges?.find((c: any) => c?.profile)?.profile?.items ||
       data?.profileChanges?.[0]?.profile?.items ||
@@ -149,7 +154,7 @@ export async function createDeviceAuth(
 ): Promise<{ deviceId: string; secret: string } | null> {
   try {
     const url = `https://account-public-service-prod.ol.epicgames.com/account/api/public/account/${accountId}/deviceAuth`
-    const res = await fetchWithTimeout(
+    const res = await fetchWithRetry(
       url,
       {
         method: 'POST',
@@ -160,7 +165,7 @@ export async function createDeviceAuth(
         },
         body: JSON.stringify({})
       },
-      15000
+      { timeoutMs: 8000, retryTimeoutMs: 10000, retries: 1 }
     )
 
     if (!res.ok) {
@@ -168,7 +173,7 @@ export async function createDeviceAuth(
       return null
     }
 
-    const data = await res.json()
+    const data = await readJsonWithTimeout(res)
     if (data?.deviceId && data?.secret) {
       return { deviceId: data.deviceId, secret: data.secret }
     }
@@ -183,13 +188,16 @@ export async function createDeviceAuth(
  * Refreshes an account's access token using its saved Device Auth credentials.
  * Uses verified active Fortnite Android Game Client.
  */
-export async function refreshAccountWithDeviceAuth(account: SavedAccount): Promise<SavedAccount | null> {
+export async function refreshAccountWithDeviceAuth(
+  account: SavedAccount,
+  options?: { fetchVbucks?: boolean }
+): Promise<SavedAccount | null> {
   if (!account.deviceId || !account.secret || !account.accountId) {
     return null
   }
 
   try {
-    const res = await fetchWithTimeout(
+    const res = await fetchWithRetry(
       'https://account-public-service-prod.ol.epicgames.com/account/api/oauth/token',
       {
         method: 'POST',
@@ -205,23 +213,27 @@ export async function refreshAccountWithDeviceAuth(account: SavedAccount): Promi
           secret: account.secret
         }).toString()
       },
-      15000
+      { timeoutMs: 8000, retryTimeoutMs: 10000, retries: 1 }
     )
 
     if (res.ok) {
-      const data = await res.json()
+      const data = await readJsonWithTimeout(res)
       const newAccessToken = data.access_token
       const newExpiresAt = new Date(Date.now() + (data.expires_in || 28800) * 1000).toISOString()
-      const vbucksRes = await fetchAccountVbucksStatus(newAccessToken, account.accountId)
+      let vbucks = account.vbucks || { total: 0, complimentary: 0, purchased: 0 }
+      if (options?.fetchVbucks) {
+        const vbucksRes = await fetchAccountVbucksStatus(newAccessToken, account.accountId)
+        if (vbucksRes.ok) {
+          vbucks = vbucksRes.vbucks
+        }
+      }
 
       return {
         ...account,
         displayName: data.displayName || account.displayName,
         accessToken: newAccessToken,
         expiresAt: newExpiresAt,
-        vbucks: vbucksRes.ok
-          ? vbucksRes.vbucks
-          : account.vbucks || { total: 0, complimentary: 0, purchased: 0 }
+        vbucks
       }
     }
   } catch (err) {
@@ -529,7 +541,7 @@ export function calculateGrandTotalVBucks(accounts: SavedAccount[]): {
 
 async function exchangeTokenToAndroidClient(accessToken: string): Promise<any | null> {
   try {
-    const exRes = await fetchWithTimeout(
+    const exRes = await fetchWithRetry(
       'https://account-public-service-prod.ol.epicgames.com/account/api/oauth/exchange',
       {
         method: 'GET',
@@ -538,13 +550,13 @@ async function exchangeTokenToAndroidClient(accessToken: string): Promise<any | 
           'User-Agent': FORTNITE_USER_AGENT
         }
       },
-      15000
+      { timeoutMs: 8000, retryTimeoutMs: 10000, retries: 1 }
     )
     if (!exRes.ok) return null
-    const exData = await exRes.json()
+    const exData = await readJsonWithTimeout(exRes)
     if (!exData?.code) return null
 
-    const tokRes = await fetchWithTimeout(
+    const tokRes = await fetchWithRetry(
       'https://account-public-service-prod.ol.epicgames.com/account/api/oauth/token',
       {
         method: 'POST',
@@ -558,10 +570,10 @@ async function exchangeTokenToAndroidClient(accessToken: string): Promise<any | 
           exchange_code: exData.code
         }).toString()
       },
-      15000
+      { timeoutMs: 8000, retryTimeoutMs: 10000, retries: 1 }
     )
     if (!tokRes.ok) return null
-    return await tokRes.json()
+    return await readJsonWithTimeout(tokRes)
   } catch {
     return null
   }
@@ -619,7 +631,7 @@ export async function loginWithCode(rawInput: string): Promise<{
           ? new URLSearchParams({ grant_type: 'authorization_code', code })
           : new URLSearchParams({ grant_type: 'exchange_code', exchange_code: code })
 
-      const res = await fetchWithTimeout(
+      const res = await fetchWithRetry(
         tokenUrl,
         {
           method: 'POST',
@@ -630,16 +642,16 @@ export async function loginWithCode(rawInput: string): Promise<{
           },
           body: bodyParams.toString()
         },
-        15000
+        { timeoutMs: 8000, retryTimeoutMs: 10000, retries: 1 }
       )
 
       if (res.ok) {
-        tokenData = await res.json()
+        tokenData = await readJsonWithTimeout(res)
         needsAndroidUpgrade = attempt.needsAndroidUpgrade
         break
       }
 
-      const errJson = await res.json().catch(() => ({}))
+      const errJson = await readJsonWithTimeout(res).catch(() => ({}))
       if (errJson?.errorMessage && !lastEpicError) {
         lastEpicError = `${errJson.errorMessage}${errJson.errorCode ? ` (${errJson.errorCode})` : ''}`
       }

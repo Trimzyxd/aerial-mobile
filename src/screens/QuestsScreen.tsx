@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useMemo } from 'react'
+import React, { useEffect, useState, useMemo, useRef } from 'react'
 import {
   View,
   Text,
@@ -34,6 +34,7 @@ import {
 
 interface QuestsScreenProps {
   session: EpicAccountSession | null
+  sessionReady?: boolean
   accounts?: SavedAccount[]
   showGrandTotal?: boolean
   onOpenVault?: () => void
@@ -42,6 +43,7 @@ interface QuestsScreenProps {
 
 export const QuestsScreen: React.FC<QuestsScreenProps> = ({
   session,
+  sessionReady = true,
   accounts = [],
   showGrandTotal,
   onOpenVault,
@@ -58,13 +60,16 @@ export const QuestsScreen: React.FC<QuestsScreenProps> = ({
   const [showBlacklistModal, setShowBlacklistModal] = useState<boolean>(false)
   const [isAutoRerolling, setIsAutoRerolling] = useState<boolean>(false)
   const [rerollingQuestKey, setRerollingQuestKey] = useState<string | null>(null)
+  const reqIdRef = useRef(0)
 
   const accountOrderKey = accounts.map((a) => a.accountId).join(',')
 
   const loadQuests = async () => {
+    const reqId = ++reqIdRef.current
     setFetchError(null)
     try {
       const cfg = await loadAutoRerollConfig()
+      if (reqId !== reqIdRef.current) return
       setAutoRerollConfig(cfg)
 
       if (viewMode === 'ALL') {
@@ -73,6 +78,7 @@ export const QuestsScreen: React.FC<QuestsScreenProps> = ({
           return
         }
         const { groups, refreshedTokens } = await fetchAllAccountsDailyQuests(accounts)
+        if (reqId !== reqIdRef.current) return
         setAllAccountGroups(groups)
         for (const [accId, token] of Object.entries(refreshedTokens)) {
           if (onSessionTokenRefreshed) {
@@ -81,6 +87,7 @@ export const QuestsScreen: React.FC<QuestsScreenProps> = ({
         }
       } else {
         const res = await fetchDailyQuestsWithStatus(session?.accessToken, session?.accountId)
+        if (reqId !== reqIdRef.current) return
         setQuests(res.quests)
         setRerollsRemaining(res.rerollsRemaining)
         setFetchError(res.error || null)
@@ -89,15 +96,18 @@ export const QuestsScreen: React.FC<QuestsScreenProps> = ({
         }
       }
     } finally {
-      setLoading(false)
-      setRefreshing(false)
+      if (reqId === reqIdRef.current) {
+        setLoading(false)
+        setRefreshing(false)
+      }
     }
   }
 
   useEffect(() => {
+    if (!sessionReady) return
     setLoading(true)
     loadQuests()
-  }, [session?.accountId, session?.accessToken, viewMode, accountOrderKey])
+  }, [sessionReady, session?.accountId, session?.accessToken, viewMode, accountOrderKey])
 
   const handleSaveConfig = async (newConfig: AutoRerollConfig) => {
     setAutoRerollConfig(newConfig)

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react'
+import React, { useEffect, useState, useRef } from 'react'
 import {
   View,
   Text,
@@ -29,23 +29,29 @@ import { Friend, FriendRequest, EpicAccountSession, SavedAccount } from '../type
 
 interface FriendsScreenProps {
   session: EpicAccountSession | null
+  sessionReady?: boolean
   accounts?: SavedAccount[]
   showGrandTotal?: boolean
   onOpenVault?: () => void
+  onSessionTokenRefreshed?: (accountId: string, accessToken: string) => void
 }
 
 export const FriendsScreen: React.FC<FriendsScreenProps> = ({
   session,
+  sessionReady = true,
   accounts,
   showGrandTotal,
-  onOpenVault
+  onOpenVault,
+  onSessionTokenRefreshed
 }) => {
   const [activeTab, setActiveTab] = useState<'FRIENDS' | 'REQUESTS'>('FRIENDS')
   const [friends, setFriends] = useState<Friend[]>([])
   const [requests, setRequests] = useState<FriendRequest[]>([])
+  const [friendsError, setFriendsError] = useState<string | null>(null)
   const [searchQuery, setSearchQuery] = useState<string>('')
   const [loading, setLoading] = useState<boolean>(true)
   const [refreshing, setRefreshing] = useState<boolean>(false)
+  const reqIdRef = useRef(0)
 
   // Accounts state for bulk operations
   const [localAccounts, setLocalAccounts] = useState<SavedAccount[]>(accounts || [])
@@ -65,20 +71,30 @@ export const FriendsScreen: React.FC<FriendsScreenProps> = ({
   }, [accounts])
 
   const loadData = async () => {
+    const reqId = ++reqIdRef.current
+    setFriendsError(null)
     try {
       const res = await fetchFriendsSummary(session?.accessToken, session?.accountId)
+      if (reqId !== reqIdRef.current) return
+      if (res.refreshedAccessToken && session?.accountId && onSessionTokenRefreshed) {
+        onSessionTokenRefreshed(session.accountId, res.refreshedAccessToken)
+      }
       setFriends(res.friends)
       setRequests(res.requests)
+      setFriendsError(res.error || null)
     } finally {
-      setLoading(false)
-      setRefreshing(false)
+      if (reqId === reqIdRef.current) {
+        setLoading(false)
+        setRefreshing(false)
+      }
     }
   }
 
   useEffect(() => {
+    if (!sessionReady) return
     setLoading(true)
     loadData()
-  }, [session?.accountId, session?.accessToken])
+  }, [sessionReady, session?.accountId, session?.accessToken])
 
   const handleAccept = async (accountId: string) => {
     await acceptFriendRequest(accountId, session?.accessToken, session?.accountId)
@@ -291,19 +307,34 @@ export const FriendsScreen: React.FC<FriendsScreenProps> = ({
           ListEmptyComponent={
             <View style={styles.emptyContainer}>
               <Ionicons
-                name={session ? "people-outline" : "person-circle-outline"}
+                name={friendsError ? 'warning-outline' : session ? 'people-outline' : 'person-circle-outline'}
                 size={36}
-                color="#64748b"
+                color={friendsError ? '#f59e0b' : '#64748b'}
                 style={{ marginBottom: 8 }}
               />
               <Text style={styles.emptyText}>
-                {session ? 'No friends found on this account.' : 'No Epic account connected.'}
+                {friendsError
+                  ? friendsError
+                  : session
+                    ? 'No friends found on this account.'
+                    : 'No Epic account connected.'}
               </Text>
-              {!session && (
+              {friendsError ? (
+                <TouchableOpacity
+                  style={[styles.bulkAddBtn, { marginTop: 12, flex: 0, paddingHorizontal: 18 }]}
+                  onPress={() => {
+                    setLoading(true)
+                    loadData()
+                  }}
+                >
+                  <Ionicons name="refresh" size={14} color="#ffffff" style={{ marginRight: 6 }} />
+                  <Text style={styles.bulkBtnText}>Retry</Text>
+                </TouchableOpacity>
+              ) : !session ? (
                 <Text style={{ color: '#64748b', fontSize: 12, marginTop: 4 }}>
                   Sign in on the Account tab to view your friends list.
                 </Text>
-              )}
+              ) : null}
             </View>
           }
         />

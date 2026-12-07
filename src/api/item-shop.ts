@@ -1,6 +1,11 @@
 import { ShopItem, GiftBoxTemplate, GrantedItem } from '../types'
 import { forceRefreshAccountToken } from './epic-auth'
-import { FORTNITE_USER_AGENT, fetchFortniteMcp, fetchWithTimeout } from './epic-config'
+import {
+  FORTNITE_USER_AGENT,
+  fetchFortniteMcp,
+  fetchWithRetry,
+  readJsonWithTimeout
+} from './epic-config'
 
 export const GIFT_BOX_TEMPLATES: GiftBoxTemplate[] = [
   { id: 'GiftBox:gb_default', name: 'Standard', previewColor: '#3a3f58' }
@@ -40,7 +45,8 @@ function parseEpicStorefrontCatalog(json: any): { items: ShopItem[]; categories:
 
   for (const sf of storefronts) {
     const sfName = String(sf?.name || '')
-    if (!sfName.startsWith('BR')) continue
+    const lowerSf = sfName.toLowerCase()
+    if (lowerSf.includes('cardpack') || lowerSf.includes('founder') || lowerSf.includes('stw')) continue
     const catalogEntries = Array.isArray(sf?.catalogEntries) ? sf.catalogEntries : []
 
     for (const entry of catalogEntries) {
@@ -120,7 +126,7 @@ function parseEpicStorefrontCatalog(json: any): { items: ShopItem[]; categories:
 async function fetchEpicCatalogFallback(
   accessToken: string,
   accountId?: string
-): Promise<{ items: ShopItem[]; categories: string[]; error?: string }> {
+): Promise<{ items: ShopItem[]; categories: string[]; error?: string; refreshedAccessToken?: string }> {
   const path = '/fortnite/api/storefront/v2/catalog'
   const doGet = (token: string) =>
     fetchFortniteMcp(
@@ -132,26 +138,28 @@ async function fetchEpicCatalogFallback(
           Authorization: `bearer ${token}`
         }
       },
-      20000
+      8000
     )
 
   try {
+    let refreshedAccessToken: string | undefined
     let res = await doGet(accessToken)
     if ((res.status === 401 || res.status === 403) && accountId) {
       const refreshed = await forceRefreshAccountToken(accountId)
       if (refreshed?.accessToken) {
+        refreshedAccessToken = refreshed.accessToken
         res = await doGet(refreshed.accessToken)
       }
     }
     if (!res.ok) {
-      return { items: [], categories: ['All'], error: `Epic storefront HTTP ${res.status}` }
+      return { items: [], categories: ['All'], error: `Epic storefront HTTP ${res.status}`, refreshedAccessToken }
     }
-    const json = await res.json()
+    const json = await readJsonWithTimeout(res, 15000)
     const parsed = parseEpicStorefrontCatalog(json)
     if (parsed.items.length === 0) {
-      return { items: [], categories: ['All'], error: 'Epic storefront returned 0 items.' }
+      return { items: [], categories: ['All'], error: 'Epic storefront returned 0 items.', refreshedAccessToken }
     }
-    return parsed
+    return { ...parsed, refreshedAccessToken }
   } catch (err: any) {
     const msg = err?.name === 'AbortError' ? 'Epic storefront request timed out' : err?.message || 'Network error'
     return { items: [], categories: ['All'], error: msg }
@@ -161,36 +169,37 @@ async function fetchEpicCatalogFallback(
 export async function fetchItemShop(options?: {
   accessToken?: string
   accountId?: string
-}): Promise<{ items: ShopItem[]; categories: string[]; error?: string }> {
+}): Promise<{ items: ShopItem[]; categories: string[]; error?: string; refreshedAccessToken?: string }> {
   let lastError = 'Unable to reach item shop.'
 
   try {
-    const endpoints = [
-      'https://fortnite-api.com/v2/shop',
-      'https://fortnite-api.com/v2/shop?language=en'
-    ]
-
     let json: any = null
-    for (const endpoint of endpoints) {
-      try {
-        const res = await fetchWithTimeout(endpoint, { headers: SHOP_API_HEADERS }, 20000)
-        if (!res.ok) {
-          lastError = `Shop API HTTP ${res.status}`
-          continue
+    try {
+      const res = await fetchWithRetry(
+        'https://fortnite-api.com/v2/shop',
+        { headers: SHOP_API_HEADERS },
+        {
+          timeoutMs: 8000,
+          retryTimeoutMs: 9000,
+          retries: options?.accessToken ? 0 : 1
         }
-        const parsedJson = await res.json()
+      )
+      if (!res.ok) {
+        lastError = `Shop API HTTP ${res.status}`
+      } else {
+        const parsedJson = await readJsonWithTimeout(res, 15000)
         const entries = parsedJson?.data?.entries || []
         if (Array.isArray(entries) && entries.length > 0) {
           json = parsedJson
-          break
+        } else {
+          lastError = 'Shop API returned empty catalog.'
         }
-        lastError = 'Shop API returned empty catalog.'
-      } catch (innerErr: any) {
-        lastError =
-          innerErr?.name === 'AbortError'
-            ? 'Shop request timed out'
-            : innerErr?.message || 'Network request failed'
       }
+    } catch (innerErr: any) {
+      lastError =
+        innerErr?.name === 'AbortError'
+          ? 'Shop request timed out'
+          : innerErr?.message || 'Network request failed'
     }
 
     const entries = json?.data?.entries || []
@@ -201,6 +210,12 @@ export async function fetchItemShop(options?: {
           return fallback
         }
         lastError = fallback.error ? `${lastError} (${fallback.error})` : lastError
+        return {
+          items: [],
+          categories: ['All'],
+          error: lastError,
+          refreshedAccessToken: fallback.refreshedAccessToken
+        }
       }
       console.warn('Shop endpoints failed:', lastError)
       return { items: [], categories: ['All'], error: lastError }
@@ -425,7 +440,7 @@ export async function fetchOwnedCosmeticIds(
     }
     if (!res.ok) return owned
 
-    const data = await res.json()
+    const data = await readJsonWithTimeout(res, 15000)
     const items =
       data?.profileChanges?.find((c: any) => c?.profile)?.profile?.items ||
       data?.profileChanges?.[0]?.profile?.items ||

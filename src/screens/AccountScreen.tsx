@@ -60,7 +60,7 @@ export const AccountScreen: React.FC<AccountScreenProps> = ({
 
   const OTA_MANIFEST_URL = 'https://trimzyxd.github.io/aerial-mobile/ota/android.json'
   const GITHUB_RELEASES_URL = 'https://github.com/Trimzyxd/aerial-mobile/releases/latest'
-  const appVersion = appConfig?.expo?.version || '1.0.6'
+  const appVersion = appConfig?.expo?.version || '1.0.7'
 
   const withTimeout = async <T,>(promise: Promise<T>, ms: number, timeoutMessage: string): Promise<T> => {
     let timer: ReturnType<typeof setTimeout> | undefined

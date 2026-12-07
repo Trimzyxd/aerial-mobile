@@ -1,5 +1,5 @@
 // Fortnite Item Shop Screen
-import React, { useEffect, useState, useMemo, useCallback } from 'react'
+import React, { useEffect, useState, useMemo, useCallback, useRef } from 'react'
 import {
   View,
   Text,
@@ -23,18 +23,22 @@ import { ShopItem, Friend, EpicAccountSession, SavedAccount } from '../types'
 
 interface ShopScreenProps {
   session: EpicAccountSession | null
+  sessionReady?: boolean
   accounts?: SavedAccount[]
   showGrandTotal?: boolean
   onOpenVault?: () => void
   onBalanceChanged?: () => void
+  onSessionTokenRefreshed?: (accountId: string, accessToken: string) => void
 }
 
 export const ShopScreen: React.FC<ShopScreenProps> = ({
   session,
+  sessionReady = true,
   accounts,
   showGrandTotal,
   onOpenVault,
-  onBalanceChanged
+  onBalanceChanged,
+  onSessionTokenRefreshed
 }) => {
   const [items, setItems] = useState<ShopItem[]>([])
   const [categories, setCategories] = useState<string[]>([])
@@ -43,6 +47,7 @@ export const ShopScreen: React.FC<ShopScreenProps> = ({
   const [loading, setLoading] = useState<boolean>(true)
   const [refreshing, setRefreshing] = useState<boolean>(false)
   const [shopError, setShopError] = useState<string | null>(null)
+  const shopReqIdRef = useRef(0)
 
   // Item details modal state (clicking card in shop)
   const [selectedDetailItem, setSelectedDetailItem] = useState<ShopItem | null>(null)
@@ -59,6 +64,7 @@ export const ShopScreen: React.FC<ShopScreenProps> = ({
   const [isSending, setIsSending] = useState<boolean>(false)
 
   const loadShop = async (showSpinner = false) => {
+    const reqId = ++shopReqIdRef.current
     if (showSpinner) {
       setLoading(true)
     }
@@ -67,6 +73,10 @@ export const ShopScreen: React.FC<ShopScreenProps> = ({
         accessToken: session?.accessToken,
         accountId: session?.accountId
       })
+      if (reqId !== shopReqIdRef.current) return
+      if (data.refreshedAccessToken && session?.accountId && onSessionTokenRefreshed) {
+        onSessionTokenRefreshed(session.accountId, data.refreshedAccessToken)
+      }
       if (data.items.length > 0) {
         setItems(data.items)
         setCategories(data.categories)
@@ -79,14 +89,19 @@ export const ShopScreen: React.FC<ShopScreenProps> = ({
         setShopError(null)
       }
     } finally {
-      setLoading(false)
-      setRefreshing(false)
+      if (reqId === shopReqIdRef.current) {
+        setLoading(false)
+        setRefreshing(false)
+      }
     }
   }
 
   useEffect(() => {
-    loadShop()
-  }, [])
+    if (!sessionReady) return
+    if (items.length === 0) {
+      loadShop(true)
+    }
+  }, [sessionReady, session?.accountId, session?.accessToken])
 
   useEffect(() => {
     setFriends([])
@@ -95,9 +110,6 @@ export const ShopScreen: React.FC<ShopScreenProps> = ({
   }, [session?.accountId])
 
   useEffect(() => {
-    if (session?.accessToken && shopError && items.length === 0 && !loading) {
-      loadShop(true)
-    }
     if (session?.accessToken && session?.accountId) {
       let active = true
       fetchOwnedCosmeticIds(session.accessToken, session.accountId).then((set) => {

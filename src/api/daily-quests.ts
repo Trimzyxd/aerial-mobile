@@ -1,7 +1,7 @@
 import { DailyQuest, AutoRerollConfig, AutoRerollSummary, SavedAccount, AccountDailyQuestsGroup } from '../types'
 import { getSecureItem, saveSecureItem } from '../utils/storage'
 import { forceRefreshAccountToken, loadAllAccounts } from './epic-auth'
-import { FORTNITE_USER_AGENT, fetchFortniteMcp } from './epic-config'
+import { FORTNITE_USER_AGENT, fetchFortniteMcp, readJsonWithTimeout } from './epic-config'
 
 const AUTO_REROLL_STORAGE_KEY = 'aerial_auto_reroll_config'
 
@@ -236,7 +236,7 @@ export async function fetchDailyQuestsWithStatus(
     }
 
     if (!res.ok) {
-      const errBody = await res.json().catch(() => ({}))
+      const errBody = await readJsonWithTimeout(res, 5000).catch(() => ({}))
       const errMsg = errBody?.errorMessage || errBody?.errorCode || `Epic API returned HTTP ${res.status}`
       return {
         quests: [],
@@ -247,7 +247,7 @@ export async function fetchDailyQuestsWithStatus(
       }
     }
 
-    const data = await res.json()
+    const data = await readJsonWithTimeout(res, 12000)
     const profileChange =
       data?.profileChanges?.find((c: any) => c?.profile)?.profile ||
       data?.profileChanges?.[0]?.profile
