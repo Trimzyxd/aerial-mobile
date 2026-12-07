@@ -26,13 +26,15 @@ interface ShopScreenProps {
   accounts?: SavedAccount[]
   showGrandTotal?: boolean
   onOpenVault?: () => void
+  onBalanceChanged?: () => void
 }
 
 export const ShopScreen: React.FC<ShopScreenProps> = ({
   session,
   accounts,
   showGrandTotal,
-  onOpenVault
+  onOpenVault,
+  onBalanceChanged
 }) => {
   const [items, setItems] = useState<ShopItem[]>([])
   const [categories, setCategories] = useState<string[]>([])
@@ -51,6 +53,7 @@ export const ShopScreen: React.FC<ShopScreenProps> = ({
   // Gifting modal states
   const [giftingItem, setGiftingItem] = useState<ShopItem | null>(null)
   const [friends, setFriends] = useState<Friend[]>([])
+  const [loadingFriends, setLoadingFriends] = useState<boolean>(false)
   const [friendSearchQuery, setFriendSearchQuery] = useState<string>('')
   const [selectedFriend, setSelectedFriend] = useState<Friend | null>(null)
   const [isSending, setIsSending] = useState<boolean>(false)
@@ -84,6 +87,12 @@ export const ShopScreen: React.FC<ShopScreenProps> = ({
   useEffect(() => {
     loadShop()
   }, [])
+
+  useEffect(() => {
+    setFriends([])
+    setSelectedFriend(null)
+    setFriendSearchQuery('')
+  }, [session?.accountId])
 
   useEffect(() => {
     if (session?.accessToken && shopError && items.length === 0 && !loading) {
@@ -149,18 +158,31 @@ export const ShopScreen: React.FC<ShopScreenProps> = ({
   )
 
   const handleOpenGiftModal = (item: ShopItem) => {
+    if (!session?.accessToken || !session?.accountId) {
+      Alert.alert('Sign In Required', 'Connect an Epic Games account in the Account tab to send gifts.')
+      return
+    }
     setGiftingItem(item)
     setSelectedFriend(friends[0] || null)
     setFriendSearchQuery('')
-    if (friends.length === 0 && session?.accessToken) {
-      fetchFriendsSummary(session.accessToken, session.accountId).then((res) => {
-        setFriends(res.friends)
-        setSelectedFriend((prev) => prev || res.friends[0] || null)
-      })
+    if (friends.length === 0) {
+      setLoadingFriends(true)
+      fetchFriendsSummary(session.accessToken, session.accountId)
+        .then((res) => {
+          setFriends(res.friends)
+          setSelectedFriend((prev) => prev || res.friends[0] || null)
+        })
+        .finally(() => {
+          setLoadingFriends(false)
+        })
     }
   }
 
   const handleBuyItem = (item: ShopItem) => {
+    if (!session?.accessToken || !session?.accountId) {
+      Alert.alert('Sign In Required', 'Connect an Epic Games account in the Account tab to buy items.')
+      return
+    }
     Alert.alert(
       'Confirm Purchase',
       `Purchase "${item.name}" for ${item.price} V-Bucks on account ${session?.displayName || 'Active Account'}?`,
@@ -188,6 +210,7 @@ export const ShopScreen: React.FC<ShopScreenProps> = ({
                     return next
                   })
                 }
+                onBalanceChanged?.()
                 Alert.alert(
                   'Purchase Successful!',
                   `You have unlocked "${item.name}"! It is now available in your Fortnite Locker.`
@@ -230,15 +253,6 @@ export const ShopScreen: React.FC<ShopScreenProps> = ({
       return
     }
 
-    // Pre-flight check: balance check
-    if (session?.vbucksBalance !== undefined && session.vbucksBalance < giftingItem.price) {
-      Alert.alert(
-        'Insufficient V-Bucks',
-        `Account "${session.displayName}" has ${session.vbucksBalance} V-Bucks, but "${giftingItem.name}" costs ${giftingItem.price} V-Bucks.`
-      )
-      return
-    }
-
     setIsSending(true)
     try {
       const res = await sendGift({
@@ -252,6 +266,7 @@ export const ShopScreen: React.FC<ShopScreenProps> = ({
       })
 
       if (res.success) {
+        onBalanceChanged?.()
         Alert.alert(
           'Gift Delivered! 🎁',
           `Successfully sent ${giftingItem.name} to ${selectedFriend.displayName}!`
@@ -698,9 +713,16 @@ export const ShopScreen: React.FC<ShopScreenProps> = ({
             </Text>
 
             <ScrollView style={styles.verticalFriendsScroll} nestedScrollEnabled>
+              {loadingFriends && filteredFriends.length === 0 ? (
+                <View style={styles.emptyFriendsBox}>
+                  <ActivityIndicator size="small" color="#38bdf8" />
+                  <Text style={styles.emptyFriendsText}>Loading friends...</Text>
+                </View>
+              ) : null}
+
               {filteredFriends.map((f) => {
                 const isSelected = selectedFriend?.accountId === f.accountId
-                const isOnline = f.status === 'ONLINE'
+                const isEligible = f.isEligible48h !== false
                 return (
                   <TouchableOpacity
                     key={f.accountId}
@@ -708,13 +730,18 @@ export const ShopScreen: React.FC<ShopScreenProps> = ({
                     onPress={() => setSelectedFriend(f)}
                     activeOpacity={0.7}
                   >
-                    <View style={[styles.statusDot, isOnline ? styles.statusDotOnline : null]} />
+                    <View
+                      style={[
+                        styles.statusDot,
+                        isEligible ? styles.statusDotOnline : { backgroundColor: '#f59e0b' }
+                      ]}
+                    />
                     <View style={styles.friendRowInfo}>
                       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
                         <Text style={[styles.friendRowName, isSelected && styles.friendRowNameActive]}>
                           {f.displayName}
                         </Text>
-                        {f.isEligible48h === false && (
+                        {!isEligible && (
                           <View style={styles.ineligibleBadge}>
                             <Ionicons name="time-outline" size={10} color="#f59e0b" style={{ marginRight: 2 }} />
                             <Text style={styles.ineligibleBadgeText}>
@@ -724,9 +751,9 @@ export const ShopScreen: React.FC<ShopScreenProps> = ({
                         )}
                       </View>
                       <Text style={styles.friendRowStatus}>
-                        {f.isEligible48h === false
+                        {!isEligible
                           ? `Eligible in ${f.hoursRemaining || 48}h (48-hr rule)`
-                          : isOnline ? 'Online' : f.status === 'AWAY' ? 'Away' : 'Offline'}
+                          : 'Gift Eligible (48h+)'}
                       </Text>
                     </View>
                     <Ionicons
@@ -738,7 +765,7 @@ export const ShopScreen: React.FC<ShopScreenProps> = ({
                 )
               })}
 
-              {filteredFriends.length === 0 && (
+              {!loadingFriends && filteredFriends.length === 0 && (
                 <View style={styles.emptyFriendsBox}>
                   <Ionicons name="people-outline" size={24} color="#64748b" />
                   <Text style={styles.emptyFriendsText}>

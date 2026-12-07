@@ -1,5 +1,6 @@
 import { Friend, FriendRequest, SavedAccount } from '../types'
 import { forceRefreshAccountToken } from './epic-auth'
+import { FORTNITE_USER_AGENT, fetchWithTimeout } from './epic-config'
 
 export interface BulkFriendAddResult {
   targetDisplayName: string
@@ -25,7 +26,7 @@ export interface BulkFriendAcceptResult {
   }>
 }
 
-const EPIC_UA = 'Fortnite/++Fortnite+Release-43.10-CL-60118918-Windows'
+const EPIC_UA = FORTNITE_USER_AGENT
 const displayNameCache = new Map<string, string>()
 
 function extractEpicDisplayName(user: any): string | undefined {
@@ -77,7 +78,7 @@ async function resolveAccountDisplayNames(
     const url = `https://account-public-service-prod.ol.epicgames.com/account/api/public/account?${query}`
 
     const doLookup = (token: string) =>
-      fetch(url, {
+      fetchWithTimeout(url, {
         headers: {
           Authorization: `bearer ${token}`,
           'User-Agent': EPIC_UA
@@ -122,7 +123,7 @@ export async function fetchFriendsSummary(accessToken?: string, accountId?: stri
   try {
     const url = `https://friends-public-service-prod.ol.epicgames.com/friends/api/v1/${accountId}/summary`
     const doFetch = (token: string) =>
-      fetch(url, {
+      fetchWithTimeout(url, {
         headers: {
           'Authorization': `bearer ${token}`,
           'User-Agent': EPIC_UA
@@ -204,21 +205,38 @@ export async function fetchFriendsSummary(accessToken?: string, accountId?: stri
 
 export async function lookupUser(
   displayNameOrId: string,
-  accessToken?: string
+  accessToken?: string,
+  ownerAccountId?: string
 ): Promise<{ id: string; displayName: string } | null> {
   const query = displayNameOrId.trim()
   if (!query) return null
+
+  const authedGet = async (url: string, token: string): Promise<Response> => {
+    const doGet = (t: string) =>
+      fetchWithTimeout(url, {
+        headers: {
+          Authorization: `bearer ${t}`,
+          'User-Agent': EPIC_UA
+        }
+      })
+    let res = await doGet(token)
+    if ((res.status === 401 || res.status === 403) && ownerAccountId) {
+      const refreshed = await forceRefreshAccountToken(ownerAccountId)
+      if (refreshed?.accessToken) {
+        res = await doGet(refreshed.accessToken)
+      }
+    }
+    return res
+  }
 
   // Fast check: 32-character hexadecimal accountId
   if (/^[0-9a-f]{32}$/i.test(query)) {
     if (accessToken) {
       try {
-        const res = await fetch(`https://account-public-service-prod.ol.epicgames.com/account/api/public/account/${query}`, {
-          headers: {
-            Authorization: `bearer ${accessToken}`,
-            'User-Agent': EPIC_UA
-          }
-        })
+        const res = await authedGet(
+          `https://account-public-service-prod.ol.epicgames.com/account/api/public/account/${query}`,
+          accessToken
+        )
         if (res.ok) {
           const data = await res.json()
           const resolved = extractEpicDisplayName(data)
@@ -239,12 +257,7 @@ export async function lookupUser(
 
   try {
     const url = `https://account-public-service-prod.ol.epicgames.com/account/api/public/account/displayName/${encodeURIComponent(query)}`
-    const res = await fetch(url, {
-      headers: {
-        Authorization: `bearer ${accessToken}`,
-        'User-Agent': EPIC_UA
-      }
-    })
+    const res = await authedGet(url, accessToken)
 
     if (res.ok) {
       const data = await res.json()
@@ -269,12 +282,12 @@ export async function sendFriendRequest(
   }
 
   const doPost = (token: string) =>
-    fetch(`https://friends-public-service-prod.ol.epicgames.com/friends/api/v1/${accountId}/friends/${targetId}`, {
+    fetchWithTimeout(`https://friends-public-service-prod.ol.epicgames.com/friends/api/v1/${accountId}/friends/${targetId}`, {
       method: 'POST',
       headers: {
         Authorization: `bearer ${token}`,
         'Content-Type': 'application/json',
-        'User-Agent': 'Fortnite/++Fortnite+Release-43.10-CL-60118918-Windows'
+        'User-Agent': EPIC_UA
       }
     })
 
@@ -301,11 +314,11 @@ export async function sendFriendRequest(
 export async function acceptFriendRequest(targetId: string, accessToken?: string, accountId?: string): Promise<boolean> {
   if (!accessToken || !accountId) return false
   const doPost = (token: string) =>
-    fetch(`https://friends-public-service-prod.ol.epicgames.com/friends/api/v1/${accountId}/incoming/${targetId}`, {
+    fetchWithTimeout(`https://friends-public-service-prod.ol.epicgames.com/friends/api/v1/${accountId}/incoming/${targetId}`, {
       method: 'POST',
       headers: {
         Authorization: `bearer ${token}`,
-        'User-Agent': 'Fortnite/++Fortnite+Release-43.10-CL-60118918-Windows'
+        'User-Agent': EPIC_UA
       }
     })
 
@@ -326,11 +339,11 @@ export async function acceptFriendRequest(targetId: string, accessToken?: string
 export async function rejectFriendRequest(targetId: string, accessToken?: string, accountId?: string): Promise<boolean> {
   if (!accessToken || !accountId) return false
   const doDel = (token: string) =>
-    fetch(`https://friends-public-service-prod.ol.epicgames.com/friends/api/v1/${accountId}/incoming/${targetId}`, {
+    fetchWithTimeout(`https://friends-public-service-prod.ol.epicgames.com/friends/api/v1/${accountId}/incoming/${targetId}`, {
       method: 'DELETE',
       headers: {
         Authorization: `bearer ${token}`,
-        'User-Agent': 'Fortnite/++Fortnite+Release-43.10-CL-60118918-Windows'
+        'User-Agent': EPIC_UA
       }
     })
 
@@ -351,11 +364,11 @@ export async function rejectFriendRequest(targetId: string, accessToken?: string
 export async function removeFriend(targetId: string, accessToken?: string, accountId?: string): Promise<boolean> {
   if (!accessToken || !accountId) return false
   const doDel = (token: string) =>
-    fetch(`https://friends-public-service-prod.ol.epicgames.com/friends/api/v1/${accountId}/friends/${targetId}`, {
+    fetchWithTimeout(`https://friends-public-service-prod.ol.epicgames.com/friends/api/v1/${accountId}/friends/${targetId}`, {
       method: 'DELETE',
       headers: {
         Authorization: `bearer ${token}`,
-        'User-Agent': 'Fortnite/++Fortnite+Release-43.10-CL-60118918-Windows'
+        'User-Agent': EPIC_UA
       }
     })
 
@@ -379,13 +392,22 @@ export async function removeFriend(targetId: string, accessToken?: string, accou
 export async function bulkAddFriendAcrossAccounts(
   accounts: SavedAccount[],
   displayNameOrId: string,
-  activeAccessToken?: string
+  activeAccessToken?: string,
+  activeAccountId?: string
 ): Promise<BulkFriendAddResult> {
   if (!accounts || accounts.length === 0) {
     throw new Error('No saved accounts available.')
   }
 
-  const lookup = await lookupUser(displayNameOrId, activeAccessToken || accounts[0]?.accessToken)
+  const lookupOwnerId =
+    activeAccountId ||
+    accounts.find((a) => a.accessToken === activeAccessToken)?.accountId ||
+    accounts[0]?.accountId
+  const lookup = await lookupUser(
+    displayNameOrId,
+    activeAccessToken || accounts[0]?.accessToken,
+    lookupOwnerId
+  )
   if (!lookup) {
     throw new Error(`Player "${displayNameOrId}" was not found in Epic Games directory.`)
   }

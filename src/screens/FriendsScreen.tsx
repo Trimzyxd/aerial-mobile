@@ -140,7 +140,8 @@ export const FriendsScreen: React.FC<FriendsScreenProps> = ({
       const res = await bulkAddFriendAcrossAccounts(
         localAccounts,
         target,
-        session?.accessToken
+        session?.accessToken,
+        session?.accountId
       )
 
       Alert.alert(

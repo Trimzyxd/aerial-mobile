@@ -14,10 +14,13 @@ import { VBucksVaultModal } from './src/components/VBucksVaultModal'
 import {
   loadSavedSession,
   loadAllAccounts,
+  saveAllAccounts,
   switchActiveAccount,
   removeAccount,
   reorderAccounts,
-  refreshAllAccountsVbucks
+  refreshAllAccountsVbucks,
+  fetchAccountVbucksStatus,
+  forceRefreshAccountToken
 } from './src/api/epic-auth'
 import { getSecureItem, saveSecureItem } from './src/utils/storage'
 import { EpicAccountSession, SavedAccount } from './src/types'
@@ -58,6 +61,8 @@ export default function App() {
         displayName: switched.displayName,
         accessToken: switched.accessToken,
         expiresAt: switched.expiresAt,
+        deviceId: switched.deviceId,
+        secret: switched.secret,
         vbucksBalance: switched.vbucks?.total || 0,
         vbucksDetail: switched.vbucks
       })
@@ -103,6 +108,42 @@ export default function App() {
     }
   }
 
+  const handleRefreshActiveBalance = async () => {
+    if (!session?.accountId || !session?.accessToken) return
+    let activeToken = session.accessToken
+    let activeExpiresAt = session.expiresAt
+    let res = await fetchAccountVbucksStatus(activeToken, session.accountId)
+    if (!res.ok) {
+      const refreshed = await forceRefreshAccountToken(session.accountId)
+      if (refreshed?.accessToken) {
+        activeToken = refreshed.accessToken
+        activeExpiresAt = refreshed.expiresAt
+        res = await fetchAccountVbucksStatus(activeToken, session.accountId)
+      }
+    }
+    if (!res.ok) return
+    const vbucks = res.vbucks
+    setSession((prev) =>
+      prev && prev.accountId === session.accountId
+        ? {
+            ...prev,
+            accessToken: activeToken,
+            expiresAt: activeExpiresAt,
+            vbucksBalance: vbucks.total,
+            vbucksDetail: vbucks
+          }
+        : prev
+    )
+    const all = await loadAllAccounts()
+    const updatedAll = all.map((a) =>
+      a.accountId === session.accountId
+        ? { ...a, accessToken: activeToken, expiresAt: activeExpiresAt, vbucks }
+        : a
+    )
+    await saveAllAccounts(updatedAll)
+    setAccounts(updatedAll)
+  }
+
   const handleRemoveAccount = async (accountId: string) => {
     const updated = await removeAccount(accountId)
     setAccounts(updated)
@@ -113,6 +154,8 @@ export default function App() {
         displayName: active.displayName,
         accessToken: active.accessToken,
         expiresAt: active.expiresAt,
+        deviceId: active.deviceId,
+        secret: active.secret,
         vbucksBalance: active.vbucks?.total || 0,
         vbucksDetail: active.vbucks
       })
@@ -199,6 +242,7 @@ export default function App() {
                   accounts={accounts}
                   showGrandTotal={showGrandTotal}
                   onOpenVault={() => setVaultModalVisible(true)}
+                  onBalanceChanged={handleRefreshActiveBalance}
                 />
               )}
             </Tab.Screen>

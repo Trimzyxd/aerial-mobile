@@ -22,7 +22,8 @@ import {
   removeAccount,
   reorderAccounts,
   calculateGrandTotalVBucks,
-  fetchAccountVbucks,
+  fetchAccountVbucksStatus,
+  forceRefreshAccountToken,
   loadAllAccounts,
   saveAllAccounts,
   EPIC_LOGIN_AUTH_URL,
@@ -59,7 +60,7 @@ export const AccountScreen: React.FC<AccountScreenProps> = ({
 
   const OTA_MANIFEST_URL = 'https://trimzyxd.github.io/aerial-mobile/ota/android.json'
   const GITHUB_RELEASES_URL = 'https://github.com/Trimzyxd/aerial-mobile/releases/latest'
-  const appVersion = appConfig?.expo?.version || '1.0.5'
+  const appVersion = appConfig?.expo?.version || '1.0.6'
 
   const withTimeout = async <T,>(promise: Promise<T>, ms: number, timeoutMessage: string): Promise<T> => {
     let timer: ReturnType<typeof setTimeout> | undefined
@@ -300,16 +301,38 @@ export const AccountScreen: React.FC<AccountScreenProps> = ({
     if (!session) return
     setRefreshingBalance(true)
     try {
-      const vbucks = await fetchAccountVbucks(session.accessToken, session.accountId)
+      let activeToken = session.accessToken
+      let activeExpiresAt = session.expiresAt
+      let res = await fetchAccountVbucksStatus(activeToken, session.accountId)
+
+      if (!res.ok) {
+        const refreshed = await forceRefreshAccountToken(session.accountId)
+        if (refreshed?.accessToken) {
+          activeToken = refreshed.accessToken
+          activeExpiresAt = refreshed.expiresAt
+          res = await fetchAccountVbucksStatus(activeToken, session.accountId)
+        }
+      }
+
+      if (!res.ok) {
+        Alert.alert('Balance Refresh Failed', 'Epic Games rejected the balance request. Try re-connecting this account if it persists.')
+        return
+      }
+
+      const vbucks = res.vbucks
       const updatedSession: EpicAccountSession = {
         ...session,
+        accessToken: activeToken,
+        expiresAt: activeExpiresAt,
         vbucksBalance: vbucks.total,
         vbucksDetail: vbucks
       }
       onSessionChange(updatedSession)
       const all = await loadAllAccounts()
       const updatedAll = all.map((a) =>
-        a.accountId === session.accountId ? { ...a, vbucks } : a
+        a.accountId === session.accountId
+          ? { ...a, accessToken: activeToken, expiresAt: activeExpiresAt, vbucks }
+          : a
       )
       await saveAllAccounts(updatedAll)
       onAccountsChange(updatedAll)
@@ -329,6 +352,8 @@ export const AccountScreen: React.FC<AccountScreenProps> = ({
         displayName: switched.displayName,
         accessToken: switched.accessToken,
         expiresAt: switched.expiresAt,
+        deviceId: switched.deviceId,
+        secret: switched.secret,
         vbucksBalance: switched.vbucks?.total || 0,
         vbucksDetail: switched.vbucks
       })
@@ -356,6 +381,8 @@ export const AccountScreen: React.FC<AccountScreenProps> = ({
               displayName: active.displayName,
               accessToken: active.accessToken,
               expiresAt: active.expiresAt,
+              deviceId: active.deviceId,
+              secret: active.secret,
               vbucksBalance: active.vbucks?.total || 0,
               vbucksDetail: active.vbucks
             })
@@ -696,6 +723,10 @@ export const AccountScreen: React.FC<AccountScreenProps> = ({
               <TouchableOpacity style={styles.linkBtn} onPress={openAuthUrl}>
                 <Ionicons name="open-outline" size={14} color="#38bdf8" />
                 <Text style={styles.linkBtnText}>1. Open Epic Games Login in Browser</Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity onPress={openFallbackUrl} style={{ marginBottom: 10 }}>
+                <Text style={styles.fallbackLinkText}>Having trouble? Try Alternative Login Link</Text>
               </TouchableOpacity>
 
               <TextInput

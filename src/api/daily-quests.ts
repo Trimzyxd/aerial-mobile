@@ -1,6 +1,7 @@
 import { DailyQuest, AutoRerollConfig, AutoRerollSummary, SavedAccount, AccountDailyQuestsGroup } from '../types'
 import { getSecureItem, saveSecureItem } from '../utils/storage'
 import { forceRefreshAccountToken, loadAllAccounts } from './epic-auth'
+import { FORTNITE_USER_AGENT, fetchFortniteMcp } from './epic-config'
 
 const AUTO_REROLL_STORAGE_KEY = 'aerial_auto_reroll_config'
 
@@ -181,25 +182,23 @@ export async function fetchDailyQuestsWithStatus(
   }
 
   const queryCampaignProfile = async (token: string, id: string) => {
-    const url = `https://fngw-mcp-gc-livefn.ol.epicgames.com/fortnite/api/game/v2/profile/${id}/client/QueryProfile?profileId=campaign&rvn=-1`
-    let response = await fetch(url, {
+    let response = await fetchFortniteMcp(`/fortnite/api/game/v2/profile/${id}/client/QueryProfile?profileId=campaign&rvn=-1`, {
       method: 'POST',
       headers: {
         'Authorization': `bearer ${token}`,
         'Content-Type': 'application/json',
-        'User-Agent': 'Fortnite/++Fortnite+Release-43.10-CL-60118918-Windows'
+        'User-Agent': FORTNITE_USER_AGENT
       },
       body: JSON.stringify({})
     })
 
     if (!response.ok && response.status !== 401 && response.status !== 403) {
-      const fallbackUrl = `https://fngw-mcp-gc-livefn.ol.epicgames.com/fortnite/api/game/v2/profile/${id}/client/ClientQuestLogin?profileId=campaign`
-      response = await fetch(fallbackUrl, {
+      response = await fetchFortniteMcp(`/fortnite/api/game/v2/profile/${id}/client/ClientQuestLogin?profileId=campaign&rvn=-1`, {
         method: 'POST',
         headers: {
           'Authorization': `bearer ${token}`,
           'Content-Type': 'application/json',
-          'User-Agent': 'Fortnite/++Fortnite+Release-43.10-CL-60118918-Windows'
+          'User-Agent': FORTNITE_USER_AGENT
         },
         body: JSON.stringify({})
       })
@@ -360,13 +359,12 @@ export async function rerollDailyQuest(
   }
 
   const sendReroll = async (token: string, id: string) => {
-    const url = `https://fngw-mcp-gc-livefn.ol.epicgames.com/fortnite/api/game/v2/profile/${id}/client/FortRerollDailyQuest?profileId=campaign&rvn=-1`
-    return fetch(url, {
+    return fetchFortniteMcp(`/fortnite/api/game/v2/profile/${id}/client/FortRerollDailyQuest?profileId=campaign&rvn=-1`, {
       method: 'POST',
       headers: {
         'Authorization': `bearer ${token}`,
         'Content-Type': 'application/json',
-        'User-Agent': 'Fortnite/++Fortnite+Release-43.10-CL-60118918-Windows'
+        'User-Agent': FORTNITE_USER_AGENT
       },
       body: JSON.stringify({ questId })
     })

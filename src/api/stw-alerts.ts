@@ -1,22 +1,10 @@
 import { MissionAlert, MissionReward } from '../types'
 import { forceRefreshAccountToken } from './epic-auth'
+import { FORTNITE_USER_AGENT, fetchFortniteMcp, fetchWithTimeout } from './epic-config'
 
 export interface FetchAlertsResult {
   alerts: MissionAlert[]
   error?: string
-}
-
-async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs = 25000): Promise<Response> {
-  if (typeof AbortController === 'undefined') {
-    return fetch(url, init)
-  }
-  const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), timeoutMs)
-  try {
-    return await fetch(url, { ...init, signal: controller.signal })
-  } finally {
-    clearTimeout(timer)
-  }
 }
 
 const WORLD_POWER_LEVELS: Record<string, Record<string, number>> = {
@@ -287,14 +275,13 @@ async function fetchFromEpicGames(
   accessToken: string,
   accountId?: string
 ): Promise<{ alerts: MissionAlert[]; error?: string }> {
-  const url = 'https://fngw-mcp-gc-livefn.ol.epicgames.com/fortnite/api/game/v2/world/info'
   const doGet = (token: string) =>
-    fetchWithTimeout(
-      url,
+    fetchFortniteMcp(
+      '/fortnite/api/game/v2/world/info',
       {
         headers: {
           Authorization: `bearer ${token}`,
-          'User-Agent': 'Fortnite/++Fortnite+Release-43.10-CL-60118918-Windows',
+          'User-Agent': FORTNITE_USER_AGENT,
           Accept: 'application/json'
         }
       },

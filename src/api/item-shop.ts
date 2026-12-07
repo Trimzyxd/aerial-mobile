@@ -1,5 +1,6 @@
 import { ShopItem, GiftBoxTemplate, GrantedItem } from '../types'
 import { forceRefreshAccountToken } from './epic-auth'
+import { FORTNITE_USER_AGENT, fetchFortniteMcp, fetchWithTimeout } from './epic-config'
 
 export const GIFT_BOX_TEMPLATES: GiftBoxTemplate[] = [
   { id: 'GiftBox:gb_default', name: 'Standard', previewColor: '#3a3f58' }
@@ -7,26 +8,13 @@ export const GIFT_BOX_TEMPLATES: GiftBoxTemplate[] = [
 
 const SHOP_API_HEADERS: Record<string, string> = {
   'User-Agent':
-    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
   Accept: 'application/json'
 }
 
 const EPIC_STOREFRONT_HEADERS: Record<string, string> = {
-  'User-Agent': 'Fortnite/++Fortnite+Release-43.10-CL-60118918-Windows',
+  'User-Agent': FORTNITE_USER_AGENT,
   Accept: 'application/json'
-}
-
-async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs = 20000): Promise<Response> {
-  if (typeof AbortController === 'undefined') {
-    return fetch(url, init)
-  }
-  const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), timeoutMs)
-  try {
-    return await fetch(url, { ...init, signal: controller.signal })
-  } finally {
-    clearTimeout(timer)
-  }
 }
 
 function mapTemplatePrefixToType(templateId: string): string {
@@ -133,10 +121,10 @@ async function fetchEpicCatalogFallback(
   accessToken: string,
   accountId?: string
 ): Promise<{ items: ShopItem[]; categories: string[]; error?: string }> {
-  const url = 'https://fngw-mcp-gc-livefn.ol.epicgames.com/fortnite/api/storefront/v2/catalog'
+  const path = '/fortnite/api/storefront/v2/catalog'
   const doGet = (token: string) =>
-    fetchWithTimeout(
-      url,
+    fetchFortniteMcp(
+      path,
       {
         method: 'GET',
         headers: {
@@ -411,10 +399,10 @@ export async function fetchOwnedCosmeticIds(
   const owned = new Set<string>()
   if (!accessToken || !accountId) return owned
 
-  const url = `https://fngw-mcp-gc-livefn.ol.epicgames.com/fortnite/api/game/v2/profile/${accountId}/client/QueryProfile?profileId=athena&rvn=-1`
+  const path = `/fortnite/api/game/v2/profile/${accountId}/client/QueryProfile?profileId=athena&rvn=-1`
   const doPost = (token: string) =>
-    fetchWithTimeout(
-      url,
+    fetchFortniteMcp(
+      path,
       {
         method: 'POST',
         headers: {
@@ -472,24 +460,28 @@ export async function purchaseItem({
   }
 
   try {
-    const url = `https://fngw-mcp-gc-livefn.ol.epicgames.com/fortnite/api/game/v2/profile/${accountId}/client/PurchaseCatalogEntry?profileId=common_core`
+    const path = `/fortnite/api/game/v2/profile/${accountId}/client/PurchaseCatalogEntry?profileId=common_core&rvn=-1`
     const doPost = (token: string) =>
-      fetch(url, {
-        method: 'POST',
-        headers: {
-          'Authorization': `bearer ${token}`,
-          'Content-Type': 'application/json',
-          'User-Agent': 'Fortnite/++Fortnite+Release-43.10-CL-60118918-Windows'
+      fetchFortniteMcp(
+        path,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `bearer ${token}`,
+            'Content-Type': 'application/json',
+            'User-Agent': FORTNITE_USER_AGENT
+          },
+          body: JSON.stringify({
+            offerId,
+            purchaseQuantity: 1,
+            currency: 'MtxCurrency',
+            currencySubType: '',
+            expectedTotalPrice: price,
+            gameContext: 'FrontEnd.Store'
+          })
         },
-        body: JSON.stringify({
-          offerId,
-          purchaseQuantity: 1,
-          currency: 'MtxCurrency',
-          currencySubType: '',
-          expectedTotalPrice: price,
-          gameContext: 'FrontEnd.Store'
-        })
-      })
+        20000
+      )
 
     let res = await doPost(accessToken)
     if (res.status === 401 || res.status === 403) {
@@ -568,35 +560,102 @@ export async function sendGift({
   }
 
   try {
-    const url = `https://fngw-mcp-gc-livefn.ol.epicgames.com/fortnite/api/game/v2/profile/${accountId}/client/GiftCatalogEntry?profileId=common_core`
+    let activeToken = accessToken
 
-    // Matches desktop Aerial Launcher exact Fortnite MCP request payload and headers
+    // Pre-check recipient eligibility & dynamic bundle pricing via Epic storefront endpoint
+    let resolvedPrice = price
+    try {
+      const eligPath = `/fortnite/api/storefront/v2/gift/check_eligibility/recipient/${encodeURIComponent(receiverId)}/offer/${encodeURIComponent(offerId)}`
+      const doElig = (token: string) =>
+        fetchFortniteMcp(
+          eligPath,
+          {
+            method: 'GET',
+            headers: {
+              Authorization: `bearer ${token}`,
+              ...EPIC_STOREFRONT_HEADERS
+            }
+          },
+          12000
+        )
+
+      let eligRes = await doElig(activeToken)
+      if (eligRes.status === 401 || eligRes.status === 403) {
+        const refreshed = await forceRefreshAccountToken(accountId)
+        if (refreshed?.accessToken) {
+          activeToken = refreshed.accessToken
+          eligRes = await doElig(activeToken)
+        }
+      }
+
+      if (eligRes.ok) {
+        const eligJson = await eligRes.json().catch(() => null)
+        const dynamicPrice = Number(eligJson?.price?.finalPrice)
+        if (!Number.isNaN(dynamicPrice) && dynamicPrice >= 0) {
+          resolvedPrice = dynamicPrice
+        }
+      } else if (eligRes.status >= 400 && eligRes.status < 500 && eligRes.status !== 404) {
+        const eligErr = await eligRes.json().catch(() => ({}))
+        const codeStr = String(eligErr?.errorCode || '').toLowerCase()
+        const msgStr = String(eligErr?.errorMessage || '').toLowerCase()
+        if (
+          codeStr.includes('already_owned') ||
+          msgStr.includes('already owns') ||
+          msgStr.includes('already own') ||
+          Number(eligErr?.numericErrorCode) === 28004
+        ) {
+          return {
+            success: false,
+            message: `${recipientName} already owns "${itemName}". Epic Games does not allow duplicate gifting.`,
+            code: eligErr?.errorCode || 'ALREADY_OWNED'
+          }
+        }
+        if (codeStr.includes('not_eligible') || msgStr.includes('not eligible') || msgStr.includes('friendship')) {
+          return {
+            success: false,
+            message: `${recipientName} is not eligible to receive gifts yet (48h friendship rule or recipient disabled gifts).`,
+            code: eligErr?.errorCode || 'NOT_ELIGIBLE'
+          }
+        }
+      }
+    } catch {
+      // Proceed to GiftCatalogEntry if eligibility check fails transiently
+    }
+
+    const path = `/fortnite/api/game/v2/profile/${accountId}/client/GiftCatalogEntry?profileId=common_core&rvn=-1`
+
+    // Exact Epic Games MCP GiftCatalogEntry payload (with purchaseQuantity & valid wrap template)
     const doGift = (token: string) =>
-      fetch(url, {
-        method: 'POST',
-        headers: {
-          Authorization: `bearer ${token}`,
-          'Content-Type': 'application/json',
-          'User-Agent': 'Fortnite/++Fortnite+Release-43.10-CL-60118918-Windows'
+      fetchFortniteMcp(
+        path,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `bearer ${token}`,
+            'Content-Type': 'application/json',
+            'User-Agent': FORTNITE_USER_AGENT
+          },
+          body: JSON.stringify({
+            offerId,
+            purchaseQuantity: 1,
+            currency: 'MtxCurrency',
+            currencySubType: '',
+            expectedTotalPrice: resolvedPrice,
+            gameContext: 'FrontEnd.Store',
+            receiverAccountIds: [receiverId],
+            giftWrapTemplateId: 'GiftBox:gb_default',
+            personalMessage: ''
+          })
         },
-        body: JSON.stringify({
-          offerId,
-          receiverAccountIds: [receiverId],
-          giftWrapTemplateId: '',
-          personalMessage: '',
-          purchasePrice: price,
-          currency: 'MtxCurrency',
-          currencySubType: '',
-          expectedTotalPrice: price,
-          gameContext: 'FrontEnd.Store'
-        })
-      })
+        20000
+      )
 
-    let res = await doGift(accessToken)
+    let res = await doGift(activeToken)
     if (res.status === 401 || res.status === 403) {
       const refreshed = await forceRefreshAccountToken(accountId)
-      if (refreshed) {
-        res = await doGift(refreshed.accessToken)
+      if (refreshed?.accessToken) {
+        activeToken = refreshed.accessToken
+        res = await doGift(activeToken)
       }
     }
 
